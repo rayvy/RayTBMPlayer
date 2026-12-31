@@ -19,6 +19,16 @@ int membershipAt(int x,int rowWidth){
     return 1+(x-start)*5/px(150);
 }
 LRESULT CALLBACK listProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
+    if(msg==WM_RBUTTONUP){
+        POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        auto cell=SendMessage(w,LB_ITEMFROMPOINT,0,lp);
+        size_t row=LOWORD(cell);RECT r{};
+        if(!HIWORD(cell) && row<rows.size() && SendMessage(w,LB_GETITEMRECT,row,(LPARAM)&r)!=LB_ERR && PtInRect(&r,point)){
+            SendMessage(w,LB_SETCURSEL,row,0);
+            Editor::open(rows[row]);
+        }
+        return 0;
+    }
     if(msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_LBUTTONUP || msg==WM_SETCURSOR){
         POINT mouse{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
         if(msg==WM_SETCURSOR){GetCursorPos(&mouse);ScreenToClient(w,&mouse);}
@@ -67,6 +77,7 @@ LRESULT CALLBACK fly(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_PAINT){paintPanel(w);return 0;}
     if(m==WM_DRAWITEM){paintItem(*(DRAWITEMSTRUCT*)lp);return TRUE;}
     if(m==WM_MEASUREITEM){((MEASUREITEMSTRUCT*)lp)->itemHeight=px(38);return TRUE;}
+    if(m==WM_RBUTTONUP && GET_Y_LPARAM(lp)<px(86) && !current.empty()){Editor::open(current);return 0;}
     if(m==WM_LBUTTONDOWN && duration){
         auto area=rect(90,52,401,82);
         if(PtInRect(&area,{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)})){

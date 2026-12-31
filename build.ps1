@@ -2,8 +2,9 @@ param([switch]$StageOnly)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $cc="$env:ProgramFiles\Windhawk\Compiler\bin\clang++.exe"
-$flags=@('-target','x86_64-w64-mingw32','-std=c++23','-O2','-static','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00')
-$libs=@('-lkernel32','-lpropsys','-lwindowscodecs','-lgdi32','-luser32','-lwinmm','-lmfplat','-lmfreadwrite','-lmfuuid','-lole32','-lshell32','-lruntimeobject','-lwindowsapp','media.o','-luuid','-ldwmapi','-luxtheme','-ladvapi32')
+if (!(Test-Path 'build/deps/lib/libtag.a')) { .\deps.ps1 }
+$flags=@('-DTAGLIB_STATIC','-Ibuild/deps/include/taglib','-target','x86_64-w64-mingw32','-std=c++23','-O2','-static','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00')
+$libs=@('build/deps/lib/libtag.a','-lcomdlg32','-lshlwapi','-lkernel32','-lpropsys','-lwindowscodecs','-lgdi32','-luser32','-lwinmm','-lmfplat','-lmfreadwrite','-lmfuuid','-lole32','-lshell32','-lruntimeobject','-lwindowsapp','media.o','-luuid','-ldwmapi','-luxtheme','-ladvapi32')
 $rc=Get-ChildItem "$([Environment]::GetFolderPath('ProgramFilesX86'))\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
 if (!$rc) { throw 'Windows SDK rc.exe required to embed layered child compatibility manifest' }
 & $rc.FullName /nologo /fo player.res player.rc

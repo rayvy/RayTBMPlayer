@@ -7,6 +7,10 @@ int wmain(int argc,wchar_t** argv){
     if(argc==2 && Str(argv[1])==L"--status")return runningStatus();
     assert(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)));
     assert(SUCCEEDED(MFStartup(MF_VERSION)));
+    if(argc>=2 && Str(argv[1])==L"--metadata"){
+        int failures=testMetadata(argc,argv);
+        MFShutdown();CoUninitialize();return failures;
+    }
     assert(!supported(L"x.m3u") && supported(L"x.FLAC"));
     assert(!localTrack(L"C:\\Music",L"C:\\Other\\x.mp3"));
     for(int i=0;i<5;i++)assert(hit(225+34*i,12)==i);
@@ -91,7 +95,7 @@ int wmain(int argc,wchar_t** argv){
         dates[L"first"].time++;
         probe.index(tracks);
         assert(probe.catalog.size()==1 && probe.catalog.front()==L"first");
-        fs::remove(tmp/L"tags.bin");fs::remove(tmp);
+        fs::remove(tmp/L"tags-v2.bin");fs::remove(tmp);
         puts("Tag cache and invalidation passed");
     }
     testQuick();testBadges();testSurface();

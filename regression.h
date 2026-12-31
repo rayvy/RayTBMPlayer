@@ -104,3 +104,56 @@ void testSurface(){
     DestroyWindow(controller);
     puts("Off-screen host: 100 stacking transitions and 100/100 click routes passed");
 }
+
+// Never edit the fixture in place. Exercise the same copy/verify/replace path as the UI.
+int testMetadata(int argc,wchar_t** argv){
+    if(argc<4)return 2;
+    auto dir=fs::temp_directory_path()/(L"RayTagsTest-"+std::to_wstring(GetCurrentProcessId()));
+    if(!fs::create_directory(dir))return 3;
+    Metadata::sidecars=dir/L"local";
+    fs::path image=argv[2];Metadata::Bytes b;
+    b.resize(unsigned(fs::file_size(image)));
+    std::ifstream(image,std::ios::binary).read(b.data(),b.size());
+    Artwork art;assert(thumbnail(b,art));
+    int errors=0;
+    root=dir;store=dir/L"playlists.dat";analysis.cache=dir/L"Waveforms";
+    syncTheme();
+    for(int i=3;i<argc;i++){
+        fs::path sample=argv[i];auto path=dir/sample.filename();fs::copy_file(sample,path);
+        Metadata::Change edit;
+        edit.root=dir;edit.file=path;edit.original=timestamp(path);
+        assert(Metadata::read(path,edit.before));
+        edit.after.fields={L"Звёзды",L"Тест",L"Album",L"Electronic",L"2025",L"4"};
+        edit.after.image=b;
+        Str err=edit.prepare(dir/L"Backups");
+        if(!err.empty() || !edit.commit()){
+            auto utf=TagLib::String(err).to8Bit(true);
+            printf("FAIL %ls: %s\n",path.extension().c_str(),utf.c_str());
+            errors++;
+        }else{
+            Metadata::Record check;assert(Metadata::read(path,check));
+            assert(check.fields==edit.after.fields && check.image==b);
+            if(Metadata::localOnly(path)){
+                assert(fs::file_size(path)==fs::file_size(sample));
+
+                printf("AAC sidecar only; original untouched\n");
+            }else assert(fs::file_size(edit.backup)==fs::file_size(sample));
+            // Run the editor without showing a window or sending keys to Windows.
+            Editor::openImpl(path,false);
+            assert(Editor::initial.image==b);
+            SetWindowText(Editor::fields[0],L"Edited");
+            SendMessage(Editor::win,WM_COMMAND,21,0);
+            Editor::saveChanges();Editor::finish();
+            assert(Editor::problem.empty());
+            Metadata::Record revised;
+            assert(Metadata::read(path,revised));
+            assert(revised.fields[0]==L"Edited" && revised.fields[1]==check.fields[1] && revised.image.isEmpty());
+            if(Metadata::localOnly(path))fs::remove(Metadata::sidecar(path));
+            printf("OK %ls fields + cover + editor revision + cover removal\n",path.extension().c_str());
+        }
+        fs::remove(path);if(!edit.backup.empty())fs::remove(edit.backup);
+    }
+    Editor::stop();
+    fs::remove(dir/L"tags-v2.bin");
+    fs::remove(Metadata::sidecars);fs::remove(dir/L"Backups");fs::remove(dir);return errors;
+}

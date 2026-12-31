@@ -30,37 +30,38 @@ void sortByDate(std::vector<fs::path>& files){
         return ta==tb?a<b:(prefs.newest?ta>tb:ta<tb);
     });
 }
+#include "metadata.h"
+#include <shlwapi.h>
+bool thumbnail(const Metadata::Bytes& bytes,Artwork& out){
+    out.pixels.clear();
+    if(bytes.isEmpty() || bytes.size()>32*1024*1024)return false;
+    ComPtr<IStream> stream;
+    stream.Attach(SHCreateMemStream((const BYTE*)bytes.data(),bytes.size()));
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICBitmapScaler> scaler;
+    ComPtr<IWICFormatConverter> converter;
+    UINT width=0,height=0;
+    constexpr int n=Artwork::side;
+    if(!stream || FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))) ||
+       FAILED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder)) ||
+       FAILED(decoder->GetFrame(0,&frame)) || FAILED(frame->GetSize(&width,&height)) ||
+       !width || !height || uint64_t(width)*height>50000000 ||
+       FAILED(factory->CreateBitmapScaler(&scaler)) ||
+       FAILED(scaler->Initialize(frame.Get(),n,n,WICBitmapInterpolationModeFant)) ||
+       FAILED(factory->CreateFormatConverter(&converter)) ||
+       FAILED(converter->Initialize(scaler.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom)))
+        return false;
+    out.pixels.resize(n*n);
+    if(FAILED(converter->CopyPixels(nullptr,n*4,n*n*4,(BYTE*)out.pixels.data())))out.pixels.clear();
+    return !out.pixels.empty();
+}
 Tags readTags(const fs::path& p, Artwork* art=nullptr){
-    ComPtr<IPropertyStore> props;
-    if(FAILED(SHGetPropertyStoreFromParsingName(p.c_str(),nullptr,GPS_HANDLERPROPERTIESONLY,IID_PPV_ARGS(&props))))return {};
-    auto read=[&](const PROPERTYKEY& key){
-        PROPVARIANT v{};PWSTR str=nullptr;Str s;
-        if(SUCCEEDED(props->GetValue(key,&v)) && SUCCEEDED(PropVariantToStringAlloc(v,&str)) && str)s=str;
-        CoTaskMemFree(str);PropVariantClear(&v);
-        return s;
-    };
-    Tags t{read(PKEY_Title),read(PKEY_Music_Artist)};
-    if(!art)return t;
-    PROPVARIANT v{};
-    if(SUCCEEDED(props->GetValue(PKEY_ThumbnailStream,&v)) && v.vt==VT_STREAM && v.pStream){
-        ComPtr<IWICImagingFactory> factory;
-        ComPtr<IWICBitmapDecoder> decoder;
-        ComPtr<IWICBitmapFrameDecode> frame;
-        ComPtr<IWICBitmapScaler> scaler;
-        ComPtr<IWICFormatConverter> converter;
-        constexpr int n=Artwork::side;
-        if(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))) &&
-           SUCCEEDED(factory->CreateDecoderFromStream(v.pStream,nullptr,WICDecodeMetadataCacheOnDemand,&decoder)) &&
-           SUCCEEDED(decoder->GetFrame(0,&frame)) && SUCCEEDED(factory->CreateBitmapScaler(&scaler)) &&
-           SUCCEEDED(scaler->Initialize(frame.Get(),n,n,WICBitmapInterpolationModeFant)) &&
-           SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
-           SUCCEEDED(converter->Initialize(scaler.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))){
-            art->pixels.resize(n*n);
-            if(FAILED(converter->CopyPixels(nullptr,n*4,n*n*4,(BYTE*)art->pixels.data())))art->pixels.clear();
-        }
-    }
-    PropVariantClear(&v);
-    return t;
+    Metadata::Record record;
+    if(!Metadata::read(p,record,art!=nullptr))return {};
+    if(art)thumbnail(record.image,*art);
+    return {record.fields[0],record.fields[1]};
 }
 struct Analysis {
     std::mutex lock;
@@ -81,7 +82,9 @@ struct Analysis {
     }
     using Key=std::array<uint64_t,3>;
     std::map<fs::path,Key> keys;
+    std::mutex cacheLock;
     void cacheTags(){
+        std::lock_guard io(cacheLock);
         std::vector<std::pair<Key,Tags>> copy;
         {
             std::lock_guard guard(lock);
@@ -100,11 +103,11 @@ struct Analysis {
             }
         }
         out.close();
-        if(out)MoveFileEx(tmp.c_str(),(dir/L"tags.bin").c_str(),MOVEFILE_REPLACE_EXISTING);
+        if(out)MoveFileEx(tmp.c_str(),(dir/L"tags-v2.bin").c_str(),MOVEFILE_REPLACE_EXISTING);
     }
     void index(const std::vector<fs::path>& files){
         std::map<Key,Tags> saved;
-        std::ifstream in(cache.parent_path()/L"tags.bin",std::ios::binary);
+        std::ifstream in(cache.parent_path()/L"tags-v2.bin",std::ios::binary);
         Key key{};
         while(in && in.tellg()<16*1024*1024 && in.read((char*)key.data(),sizeof key)){
             Tags t;
@@ -200,10 +203,13 @@ struct Analysis {
                 finish=!selected && cursor==catalog.size();
             }
             if(!localTrack(root,file))continue;
+            auto observed=timestamp(file);
             Artwork cover;
             auto info=readTags(file,selected?&cover:nullptr);
             {
                 std::lock_guard guard(lock);
+                auto actual=timestamp(file);
+                if(actual.time!=observed.time || actual.size!=observed.size)continue;
                 tags[file]=std::move(info);
                 if(selected && generation==id){result.art=std::move(cover);artDirty=true;}
                 dirty=true;

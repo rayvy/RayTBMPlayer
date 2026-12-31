@@ -71,7 +71,7 @@ void scan(){
     while(!ec && it!=end){
         auto p=it->path();
         if(GetFileAttributes(p.c_str())&FILE_ATTRIBUTE_REPARSE_POINT)it.disable_recursion_pending();
-        else if(localTrack(root,p))library.push_back(p);
+        else if(!p.filename().wstring().starts_with(L".raytbm-") && localTrack(root,p))library.push_back(p);
         it.increment(ec);
     }
     for(auto& f:library)dates[f]=timestamp(f);
@@ -218,7 +218,9 @@ void toggleTrack(const fs::path& file,int tab){
         SendMessage(listbox,LB_SETTOPINDEX,top,0);
     }else InvalidateRect(listbox,nullptr,FALSE);
 }
+namespace Editor{void open(fs::path file);}
 #include "panel.h"
+#include "editor.h"
 #include "quick.h"
 void initMedia(HWND);
 void updateMedia(const std::wstring&,int);
@@ -243,7 +245,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         return 0;
     }
     case WM_MOUSELEAVE:hover=-1;SetTimer(w,3,16,nullptr);return 0;
-    case WM_RBUTTONUP:showPanel();return 0;
+    case WM_RBUTTONUP:if(current.empty())showPanel();else Editor::open(current);return 0;
     case WM_LBUTTONDOWN:
         if(Surface::target(w)==w)SetCapture(w);
         return 0;
@@ -338,6 +340,7 @@ int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
         0,0,0,0,nullptr,nullptr,h,nullptr);
     if(!widget)return 5;
     Surface::start(widget,FindWindow(L"Shell_TrayWnd",nullptr));
+    Metadata::sidecars=store.parent_path()/L"AAC";
     settings=store.parent_path()/L"settings.ini";prefs.load(settings);analysis.start(root,store.parent_path());
     syncTheme();load();scan();
     initMedia(widget);bindKeys();QuickKey::start(widget);
@@ -345,14 +348,14 @@ int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
     SetTimer(widget,2,250,nullptr);
     MSG msg{};
     while(GetMessage(&msg,nullptr,0,0)>0){
-        if(Quick::key(msg))continue;
+        if(Editor::key(msg) || Quick::key(msg))continue;
         if(msg.message==WM_KEYDOWN && IsWindowVisible(panel)){
             if(msg.wParam==VK_ESCAPE){ShowWindow(panel,SW_HIDE);continue;}
             if(msg.wParam==VK_RETURN){selected();continue;}
         }
         TranslateMessage(&msg);DispatchMessage(&msg);
     }
-    audio.close();
+    Editor::stop();audio.close();
     QuickKey::stop();Quick::close();analysis.stop();stopMedia();Surface::stop();DestroyWindow(widget);
     for(auto f:{font,normal,bold,smallFont,icons})DeleteObject(f);DeleteObject(bg);
     MFShutdown();CoUninitialize();CloseHandle(mutex);
