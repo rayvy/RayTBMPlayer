@@ -16,19 +16,13 @@ using Wave=std::array<unsigned char,512>;
 struct Preview { Artwork art; Wave wave{}; bool ready=false; };
 struct Stamp {
     uint64_t time=0,size=0;
-    Str date;
 };
 std::map<fs::path,Stamp> dates;
 Stamp timestamp(const fs::path& file){
     WIN32_FILE_ATTRIBUTE_DATA a{};
     if(!GetFileAttributesEx(file.c_str(),GetFileExInfoStandard,&a))return {};
-    FILETIME local{};SYSTEMTIME st{};
-    FileTimeToLocalFileTime(&a.ftLastWriteTime,&local);
-    FileTimeToSystemTime(&local,&st);
-    wchar_t s[32]{};
-    swprintf(s,32,L"%02d.%02d.%02d",st.wDay,st.wMonth,st.wYear%100);
     return {(uint64_t(a.ftLastWriteTime.dwHighDateTime)<<32)|a.ftLastWriteTime.dwLowDateTime,
-        (uint64_t(a.nFileSizeHigh)<<32)|a.nFileSizeLow,s};
+        (uint64_t(a.nFileSizeHigh)<<32)|a.nFileSizeLow};
 }
 void sortByDate(std::vector<fs::path>& files){
     std::sort(files.begin(),files.end(),[](auto& a,auto& b){

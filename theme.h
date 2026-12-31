@@ -45,10 +45,10 @@ void header(HDC dc){
     Str main=current.empty()?name:(tags?t.title:current.stem().wstring());
     Str second=current.empty()?L"Music  ·  "+std::to_wstring(library.size()):tags&&!t.artist.empty()?t.artist:
         (playingList.empty()?L"Music":playingList);
-    text(dc,main,bold,theme.ink,rect(94,10,412,33));
-    text(dc,error.empty()?second:error,normal,theme.subtle,rect(94,32,412,51));
+    text(dc,main,bold,theme.ink,rect(94,10,492,33));
+    text(dc,error.empty()?second:error,normal,theme.subtle,rect(94,32,492,51));
     if(duration){
-        int span=px(223);
+        int span=px(303);
         int fill=MulDiv(span,dragging?dragMs:pos,duration);
         for(int x=0;x<span;x++){
             int h=amplitude(x,span,px(21)),y=px(66)-h/2;
@@ -56,7 +56,7 @@ void header(HDC dc){
             SetDCBrushColor(dc,x<fill?theme.accent:mix(theme.subtle,theme.surface,62));
             FillRect(dc,&line,(HBRUSH)GetStockObject(DC_BRUSH));
         }
-        text(dc,clockText(dragging?dragMs:pos)+L" / "+clockText(duration),smallFont,theme.subtle,rect(317,53,412,78),DT_RIGHT);
+        text(dc,clockText(dragging?dragMs:pos)+L" / "+clockText(duration),smallFont,theme.subtle,rect(397,53,492,78),DT_RIGHT);
     }else text(dc,L"Выбери трек в списке",normal,theme.subtle,rect(94,52,412,77));
 }
 void paintPanel(HWND w){
@@ -65,11 +65,11 @@ void paintPanel(HWND w){
     HDC dc=CreateCompatibleDC(out);
     auto bmp=CreateCompatibleBitmap(out,r.right,r.bottom);auto old=SelectObject(dc,bmp);
     FillRect(dc,&r,bg);header(dc);
-    box(dc,rect(16,134,412,166),theme.control);
+    box(dc,rect(16,134,300,166),theme.control);
     text(dc,L"\uE721",icons,theme.subtle,rect(20,134,48,166),DT_CENTER);
-    if(GetFocus()==search)box(dc,rect(17,164,411,166),theme.accent,1);
-    text(dc,L"\uE995",icons,theme.subtle,rect(15,464,46,498),DT_CENTER);
-    box(dc,rect(16,454,412,455),theme.control,0);
+    if(GetFocus()==search)box(dc,rect(17,164,299,166),theme.accent,1);
+    text(dc,L"\uE995",icons,theme.subtle,rect(15,listHeight+236,46,listHeight+270),DT_CENTER);
+    box(dc,rect(16,listHeight+226,492,listHeight+227),theme.control,0);
     auto p=ps.rcPaint;
     BitBlt(out,p.left,p.top,p.right-p.left,p.bottom-p.top,dc,p.left,p.top,SRCCOPY);
     SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);EndPaint(w,&ps);
@@ -97,26 +97,46 @@ void paintItem(DRAWITEMSTRUCT& d){
             sub=p.extension().wstring().substr(1);
             CharUpperBuff(sub.data(),DWORD(sub.size()));
         }
-        text(dc,label,font,playing?theme.accent:theme.ink,{r.left+px(10),r.top+px(1),r.right-px(79),r.top+px(21)});
-        text(dc,sub,smallFont,theme.subtle,{r.left+px(10),r.top+px(19),r.right-px(79),r.bottom-px(1)});
-        auto stamp=dates.find(p);
-        if(stamp!=dates.end())text(dc,stamp->second.date,smallFont,theme.subtle,{r.right-px(76),r.top,r.right-px(8),r.bottom},DT_RIGHT);
+        text(dc,label,font,playing?theme.accent:theme.ink,{r.left+px(10),r.top+px(1),r.right-px(157),r.top+px(21)});
+        text(dc,sub,smallFont,theme.subtle,{r.left+px(10),r.top+px(19),r.right-px(157),r.bottom-px(1)});
+        auto key=p.lexically_relative(root).wstring();
+        for(int j=0;j<5;j++){
+            bool on=lists[tabs[j+1]].contains(key);
+            LONG left=r.right-px(151)+px(30*j);
+            RECT icon{left+px(2),r.top+px(6),left+px(28),r.bottom-px(6)};
+            if(on)box(dc,icon,mix(theme.accent,theme.surface,20),6);
+            text(dc,j==4 && on?L"\uEB52":symbols[j+1],icons,on?theme.accent:theme.subtle,icon,DT_CENTER);
+        }
+        return;
+    }
+    if(id>=30 && id<36){
+        int j=id-30;
+        bool activeTab=j==tabIndex();
+        auto color=activeTab?theme.accent:theme.subtle;
+        RECT icon=r;icon.right=icon.left+px(22);
+        RECT label=r;label.left+=px(23);
+        text(dc,symbols[j],icons,color,icon,DT_CENTER);
+        text(dc,tabs[j],font,activeTab?theme.ink:color,label);
+        if(activeTab)box(dc,{r.left+px(3),r.bottom-px(3),r.right-px(7),r.bottom},theme.accent,2);
         return;
     }
     bool preset=id>=20 && id<26;
-    bool checked=(preset && prefs.volume==id-20) || (id==18 && prefs.metadata) || (id==19 && prefs.spectrum);
+    bool checked=(preset && prefs.volume==id-20) || (id==18 && prefs.metadata) ||
+        (id==19 && prefs.spectrum) || (id==11 && prefs.shuffle) || (id==14 && prefs.repeat);
     COLORREF fill=checked && preset?theme.accent:checked?mix(theme.accent,theme.surface,17):theme.control;
     POINT cursor;GetCursorPos(&cursor);ScreenToClient(d.hwndItem,&cursor);
     if(selected || PtInRect(&r,cursor))fill=mix(theme.ink,fill,selected?14:6);
     box(dc,r,fill);
     auto c=checked?(preset?theme.surface:theme.accent):theme.ink;
-    if(id==11 || id==17){
-        auto a=r;a.left+=px(10);a.right-=px(27);
-        text(dc,id==11?textOf(combo):prefs.newest?L"Сначала новые":L"Сначала старые",font,c,a);
+    if(id==17){
+        auto a=r;a.left+=px(10);a.right-=px(26);
+        text(dc,prefs.newest?L"Сначала новые":L"Сначала старые",font,c,a);
         a=r;a.left=r.right-px(29);
-        text(dc,id==11?L"\uE70D":prefs.newest?L"\uE74B":L"\uE74A",icons,theme.subtle,a,DT_CENTER);
-    }else if(id==15 || id==13 || id==16){
-        text(dc,id==15?L"\uE72C":id==13?L"\uE710":L"\uE768",icons,id==16?theme.accent:c,r,DT_CENTER);
+        text(dc,prefs.newest?L"\uE74B":L"\uE74A",icons,theme.subtle,a,DT_CENTER);
+    }else if(id==15 || id==11 || id==14 || id==16){
+        LPCWSTR glyph=id==15?L"\uE72C":id==11?L"\uE8B1":id==14?(prefs.repeat==1?L"\uE8ED":L"\uE8EE"):L"\uE768";
+        text(dc,glyph,icons,id==16?theme.accent:c,r,DT_CENTER);
+        if(checked)box(dc,{r.right/2-px(7),r.bottom-px(4),r.right/2+px(7),r.bottom-px(1)},theme.accent,1);
     }else{
         Str s=id==18?(prefs.metadata?L"Метаданные":L"Имя файла"):textOf(d.hwndItem);
         if(id==19)s=prefs.spectrum?L"Спектр  ✓":L"Спектр";

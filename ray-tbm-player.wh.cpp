@@ -2,7 +2,7 @@
 // @id              ray-tbm-player
 // @name            RayTBMPlayer
 // @description     Rayvich's Taskbar Music Player | Music folder only
-// @version         0.3.0
+// @version         0.4.0
 // @author          rayvich
 // @include         explorer.exe
 // @architecture    x86-64

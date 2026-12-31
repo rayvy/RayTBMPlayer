@@ -7,20 +7,34 @@ int wmain(int argc,wchar_t** argv){
     assert(SUCCEEDED(MFStartup(MF_VERSION)));
     assert(!supported(L"x.m3u") && supported(L"x.FLAC"));
     assert(!localTrack(L"C:\\Music",L"C:\\Other\\x.mp3"));
-    assert(hit(220,12)==0 && hit(260,12)==1 && hit(300,12)==2);
+    for(int i=0;i<5;i++)assert(hit(225+34*i,12)==i);
     store=fs::temp_directory_path()/(L"RayTBM-test-"+std::to_wstring(GetCurrentProcessId())+L".dat");
     assert(!fs::exists(store));
-    lists[L"Ночной плейлист"].insert(L"альбом\\трек.flac");
-    lists[L"Пустой список"];
+    load();assert(lists.size()==5);
+    for(int i=1;i<6;i++){
+        assert(lists[tabs[i]].empty());
+        assert(membershipAt(300-136+(i-1)*30,300)==i);
+    }
+    lists[tabs[1]].insert(L"альбом\\трек.flac");
+    lists[tabs[5]].insert(L"альбом\\трек.flac");
     auto original=lists;
     save();lists.clear();load();
-    assert(lists.contains(fav));
-    lists.erase(fav);
     assert(original==lists);
     fs::remove(store);
+    queue={L"one",L"two",L"three"};
+    current=L"three";
+    assert(nextFile(1,true).empty());
+    prefs.repeat=1;assert(nextFile(1,true)==current && nextFile(1,false)==L"one");
+    prefs.repeat=2;assert(nextFile(1,true)==L"one");
+    prefs.shuffle=true;
+    orderQueue(current);
+    assert(queue.front()==current);
+    assert(std::set<fs::path>(queue.begin(),queue.end()).size()==3);
+    current=queue.back();assert(nextFile(1,true)!=current);
+    queue.clear();current.clear();prefs={};
     assert(!localTrack(L"C:\\Music",L"C:\\Music\\..\\Other\\test.mp3"));
-    duration=1000;assert(hit(80,height-1)==3);
-    assert(hit(80,10)==4);
+    duration=1000;assert(hit(80,height-1)==5);
+    assert(hit(80,10)==5);
     puts("Playlist persistence, library and widget checks passed");
     assert(prefs.metadata && prefs.newest && prefs.volume==1 && !prefs.spectrum);
     for(int n=1;n<=4;n++){
@@ -34,7 +48,7 @@ int wmain(int argc,wchar_t** argv){
             assert(pcm(block.data(),n)==expected && pcm(block.data()+n,n)==-expected);
         }
     }
-    Preferences modified{0,false,false,true};modified.save(store);
+    Preferences modified{0,false,false,true,true,2};modified.save(store);
     Preferences restored;restored.load(store);fs::remove(store);
     assert(restored.volume==0 && !restored.metadata && restored.spectrum && !restored.newest);
     dates[L"first"].time=100;dates[L"last"].time=101;
@@ -42,18 +56,22 @@ int wmain(int argc,wchar_t** argv){
     sortByDate(tracks);assert(tracks.front()==L"last");
     prefs.newest=false;sortByDate(tracks);assert(tracks.front()==L"first");prefs.newest=true;
     height=30;duration=10000;
-    assert(hit(65,19)==3 && hit(65,15)==4 && hit(10,28)==4);
-    assert(seekAt(0)==0 && seekAt(202)==duration && panelSeek(94)==0 && panelSeek(317)==duration);
+    assert(hit(65,19)==5 && hit(65,15)==5 && hit(10,28)==5);
+    assert(panelSeek(94)==0 && panelSeek(397)==duration);
     prefs.spectrum=true;
-    assert(hit(255,10)==0 && hit(295,10)==1 && hit(335,10)==2);
+    for(int i=0;i<5;i++)assert(hit(393+34*i,10)==i);
     Meter meter;
-    std::vector<char> sound(2048);
-    for(int i=0;i<1024;i++){
-        int16_t x=int16_t(30000*std::sin(6.2831853*700*i/44100));
-        memcpy(&sound[2*i],&x,2);
-    }
-    meter.sample(sound,2,1,44100);
-    assert(meter.values[3]>.8 && meter.values[3]>meter.values[6]);
+    std::array<float,Meter::N> samples{};
+    auto tone=[&](int hz){
+        for(int i=0;i<Meter::N;i++)samples[i]=.85f*std::sin(6.2831853*hz*i/44100.);
+        meter.analyze(samples,44100);
+        return std::max_element(meter.values.begin(),meter.values.end())-meter.values.begin();
+    };
+    auto bass=tone(90),treble=tone(9000);
+    assert(bass<7 && treble>32 && meter.values[treble]>.8f);
+    for(int i=0;i<16;i++)tone(0);
+    assert(*std::max_element(meter.values.begin(),meter.values.end())<.005f);
+    puts("Repeat, shuffle, membership, bass/treble and silence checks passed");
     prefs.spectrum=false;
     puts("PCM gain, preferences, date, seek targets and spectrum checks passed");
     {

@@ -3,6 +3,7 @@
 #include <windowsx.h>
 #include "audio.h"
 #include <set>
+#include <random>
 #include <map>
 #include <cstring>
 constexpr auto name=L"RayTBMPlayer";
@@ -20,12 +21,18 @@ fs::path root,store,current;
 std::vector<fs::path> library,queue,rows;
 std::map<Str,std::set<Str>> lists;
 Str active,playingList,error;
-HWND widget,panel,search,combo,listbox;
+HWND widget,panel,search,listbox;
 HFONT font;
 HBRUSH bg;
-constexpr auto all=L"Вся музыка";
-constexpr auto fav=L"Избранное";
-
+constexpr LPCWSTR tabs[]{L"ALL",L"Electronic",L"Chill",L"Agressive",L"Pop",L"Favorites"};
+constexpr LPCWSTR symbols[]{L"\uE8F1",L"\uE9E9",L"\uE708",L"\uE7C1",L"\uEC4F",L"\uEB51"};
+constexpr int panelWidth=508;
+int listHeight=456;
+int panelHeight(){return 284+listHeight;}
+int tabIndex(){
+    for(int i=1;i<=5;i++)if(active==tabs[i])return i;
+    return 0;
+}
 Str textOf(HWND w){
     Str s(GetWindowTextLength(w)+1,0);
     s.resize(GetWindowText(w,s.data(),int(s.size())));
@@ -43,13 +50,13 @@ void save(){
     if(!file || !MoveFileEx(tmp.c_str(),store.c_str(),MOVEFILE_REPLACE_EXISTING)) error=L"Не удалось сохранить";
 }
 void load(){
-    lists[fav];
+    for(int i=1;i<=5;i++)lists[tabs[i]];
     std::ifstream file(store,std::ios::binary);
     Str key,s;
     wchar_t ch;
     while(file.read((char*)&ch,2)){
         if(ch!=10){s+=ch;continue;}
-        if(s.starts_with(L"#")) key=s.substr(1);
+        if(s.starts_with(L"#")) {key=s.substr(1);if(key==L"Избранное")key=tabs[5];}
         if(!key.empty()){
             lists[key];
             if(s.starts_with(L">"))lists[key].insert(s.substr(1));
@@ -70,6 +77,7 @@ void scan(){
     }
     for(auto& f:library)dates[f]=timestamp(f);
     sortByDate(library);
+    std::erase_if(queue,[](auto& p){return !dates.contains(p);});
     analysis.index(library);
     SetProp(widget,L"MusicCount",(HANDLE)(UINT_PTR)library.size());
 }
@@ -99,21 +107,28 @@ void refill(){
     SendMessage(listbox,WM_SETREDRAW,TRUE,0);
     InvalidateRect(listbox,nullptr,TRUE);
 }
-void choices(){
-    SetWindowText(combo,active.empty()?all:active.c_str());
-    refill();
+std::mt19937 generator{std::random_device{}()};
+void orderQueue(const fs::path& anchor){
+    if(!prefs.shuffle){sortByDate(queue);return;}
+    std::shuffle(queue.begin(),queue.end(),generator);
+    auto it=std::find(queue.begin(),queue.end(),anchor);
+    if(it!=queue.end())std::iter_swap(queue.begin(),it);
 }
-void pickList(){
-    HMENU menu=CreatePopupMenu();
-    AppendMenu(menu,MF_STRING|(active.empty()?MF_CHECKED:0),1,all);
-    unsigned id=1;
-    for(auto& [k,v]:lists)AppendMenu(menu,MF_STRING|(active==k?MF_CHECKED:0),++id,k.c_str());
-    RECT rect;GetWindowRect(combo,&rect);
-    int pick=TrackPopupMenu(menu,TPM_RETURNCMD,rect.left,rect.bottom,0,panel,nullptr);
-    DestroyMenu(menu);
-    if(!pick)return;
-    active=pick==1?L"":std::next(lists.begin(),pick-2)->first;
-    SetWindowText(search,L"");choices();
+void mode(int id){
+    if(id==0){
+        prefs.shuffle=!prefs.shuffle;
+        std::erase_if(queue,[](auto& p){return !dates.contains(p);});
+        orderQueue(current);
+    }else prefs.repeat=(prefs.repeat+1)%3;
+    prefs.save(settings);
+    draw(widget);
+    if(panel)for(int i:{11,14})InvalidateRect(GetDlgItem(panel,i),nullptr,FALSE);
+}
+void switchTab(int index){
+    active=index?tabs[index]:L"";
+    SetWindowText(search,L"");
+    refill();
+    for(int i=0;i<6;i++)InvalidateRect(GetDlgItem(panel,30+i),nullptr,FALSE);
 }
 void updatePump(){
     if(audio.out && !audio.paused)SetTimer(widget,1,16,nullptr);
@@ -138,13 +153,31 @@ void play(fs::path file){
     }
     updatePump();
 }
-void advance(int step){
-    if(queue.empty())queue=library;
-    if(queue.empty())return;
+fs::path nextFile(int step,bool automatic){
+    if(automatic && prefs.repeat==1 && !current.empty())return current;
+    if(queue.empty()){
+        if(!playingList.empty())return {};
+        queue=library;
+        if(prefs.shuffle)orderQueue(current);
+    }
+    if(queue.empty())return {};
     auto i=std::find(queue.begin(),queue.end(),current);
-    int n=int(queue.size());
-    int idx=i==queue.end()?(step<0?n-1:0):(int(i-queue.begin())+step+n)%n;
-    play(queue[idx]);
+    if(i==queue.end())return step<0?queue.back():queue.front();
+    if(step>0 && i+1==queue.end()){
+        if(automatic && prefs.repeat==0)return {};
+        if(prefs.shuffle && queue.size()>1){
+            std::shuffle(queue.begin(),queue.end(),generator);
+            if(queue.front()==current)std::swap(queue[0],queue[1]);
+        }
+        return queue.front();
+    }
+    if(step<0 && i==queue.begin())return queue.back();
+    return *(i+step);
+}
+void advance(int step,bool automatic=false){
+    auto file=nextFile(step,automatic);
+    if(file.empty()){audio.close();updatePump();return;}
+    play(file);
 }
 void control(int id){
     if(id==1){
@@ -159,31 +192,27 @@ void selected(){
     int i=int(SendMessage(listbox,LB_GETCURSEL,0,0));
     if(i<0 || i>=int(rows.size()))return;
     queue=rows;
+    if(prefs.shuffle)orderQueue(rows[i]);
     playingList=active;
     play(rows[i]);
 }
-void addMenu(){
-    int i=int(SendMessage(listbox,LB_GETCURSEL,0,0));
-    if(i<0 || i>=int(rows.size()))return;
-    auto item=rows[i].lexically_relative(root).wstring();
-    HMENU menu=CreatePopupMenu();
-    unsigned id=0;
-    for(auto& [k,v]:lists) AppendMenu(menu,MF_STRING|(v.contains(item)?MF_CHECKED:0),++id,k.c_str());
-    POINT pt;
-    GetCursorPos(&pt);
-    int pick=TrackPopupMenu(menu,TPM_RETURNCMD,pt.x,pt.y,0,panel,nullptr);
-    DestroyMenu(menu);
-    if(!pick)return;
-    auto& target=*std::next(lists.begin(),pick-1);
-    auto& items=target.second;
-    if(!items.erase(item))items.insert(item);
+void toggleTrack(const fs::path& file,int tab){
+    auto& items=lists[tabs[tab]];
+    auto item=file.lexically_relative(root).wstring();
+    bool adding=!items.erase(item);
+    if(adding)items.insert(item);
     save();
-    refill();
-    if(!playingList.empty() && playingList==target.first){
-        queue.clear();
-        for(auto& p:library)if(items.contains(p.lexically_relative(root).native()))queue.push_back(p);
-        if(queue.empty()){audio.close();updatePump();current.clear();playingList.clear();analysis.select({});preview={};}
+    if(playingList==tabs[tab]){
+        if(adding){
+            queue.push_back(file);
+            if(!prefs.shuffle)sortByDate(queue);
+        }else std::erase(queue,file);
     }
+    if(active==tabs[tab]){
+        auto top=SendMessage(listbox,LB_GETTOPINDEX,0,0);
+        refill();
+        SendMessage(listbox,LB_SETTOPINDEX,top,0);
+    }else InvalidateRect(listbox,nullptr,FALSE);
 }
 #include "panel.h"
 void initMedia(HWND);
@@ -203,25 +232,18 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     case WM_THEMECHANGED:case WM_SETTINGCHANGE:case WM_DWMCOLORIZATIONCOLORCHANGED:
         syncTheme();return 0;
     case WM_MOUSEMOVE:{
-        if(dragging && GetCapture()==w){scrub(w,x,false);return 0;}
         TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,w,0};TrackMouseEvent(&t);
-        pointX=x;
         int next=hit(x,y);
         if(hover!=next){hover=next;SetTimer(w,3,16,nullptr);}
-        if(hover==3)draw(w);
         return 0;
     }
     case WM_MOUSELEAVE:hover=-1;SetTimer(w,3,16,nullptr);return 0;
     case WM_RBUTTONUP:showPanel();return 0;
-    case WM_LBUTTONDOWN:
-        if(hit(x,y)==3 && duration){SetCapture(w);dragging=true;scrub(w,x,false);}
-        return 0;
-    case WM_CAPTURECHANGED:dragging=false;return 0;
     case WM_LBUTTONUP:{
-        if(dragging){scrub(w,x,true);return 0;}
         int a=hit(x,y);
-        if(a==4)showPanel();
-        else if(a<3)control(a);
+        if(a==5)showPanel();
+        else if(a==0 || a==4)mode(a);
+        else control(a-1);
         return 0;
     }
     case WM_APP+2:
@@ -239,7 +261,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     case WM_TIMER:
         if(wp==3){
             bool more=false;
-            for(int i=0;i<5;i++){
+            for(int i=0;i<6;i++){
                 float dest=i==hover?1.f:0.f;
                 float& value=highlight[i];
                 value+=(dest-value)*.38f;
@@ -250,11 +272,11 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         }else if(wp==1){
             if(audio.tick()){
                 if(audio.failed){audio.close();updatePump();error=L"Ошибка декодирования";}
-                else advance(1);
+                else advance(1,true);
             }
             static ULONGLONG nextFrame=0;
             if(prefs.spectrum && audio.out && !audio.paused && GetTickCount64()>=nextFrame){
-                nextFrame=GetTickCount64()+50;draw(w);
+                nextFrame=GetTickCount64()+40;audio.spectrum();draw(w);
             }
         }else{
             bool changed=analysis.dirty.exchange(false);
@@ -266,9 +288,9 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             pos=audio.pos;duration=audio.duration;
             title=current.empty()?name:displayName(current);
             if(panel && IsWindowVisible(panel)){
-                auto top=rect(0,0,428,88);InvalidateRect(panel,&top,FALSE);
+                auto top=rect(0,0,panelWidth,88);InvalidateRect(panel,&top,FALSE);
                 if(changed && prefs.metadata){
-                    if(textOf(search).empty() || creating)InvalidateRect(listbox,nullptr,FALSE);
+                    if(textOf(search).empty())InvalidateRect(listbox,nullptr,FALSE);
                     else refill();
                 }
             }
@@ -308,7 +330,7 @@ int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
     while(GetMessage(&msg,nullptr,0,0)>0){
         if(msg.message==WM_KEYDOWN && IsWindowVisible(panel)){
             if(msg.wParam==VK_ESCAPE){ShowWindow(panel,SW_HIDE);continue;}
-            if(msg.wParam==VK_RETURN){if(creating)newList();else selected();continue;}
+            if(msg.wParam==VK_RETURN){selected();continue;}
         }
         TranslateMessage(&msg);DispatchMessage(&msg);
     }

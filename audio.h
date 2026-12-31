@@ -39,14 +39,35 @@ struct Audio {
     int bytes=2,channels=2;
     ComPtr<IMFSourceReader> reader;
     HWAVEOUT out=nullptr;
-    struct Block { WAVEHDR hdr{}; std::vector<char> data; };
+    struct Block { WAVEHDR hdr{}; std::vector<char> data; uint64_t first=0; int gain=30; };
     std::array<Block,10> blocks;
     int duration=0,pos=0;
     bool paused=false,eof=false,failed=false;
     DWORD rate=0;
+    uint64_t written=0,played=0;
     int base=0;
+    void spectrum(){
+        if(!out || paused || !prefs.spectrum)return;
+        std::array<float,Meter::N> mono{};
+        const size_t stride=bytes*channels;
+        // Keep the samples in waveOut's existing buffers. Recover the pre-volume level.
+        for(auto& b:blocks){
+            if(!(b.hdr.dwFlags & WHDR_INQUEUE))continue;
+            uint64_t begin=std::max(played,b.first);
+            uint64_t end=std::min(played+Meter::N,b.first+b.data.size()/stride);
+            const float gain=std::ldexp(1000.f/b.gain,1-bytes*8);
+            for(auto i=begin;i<end;i++){
+                auto p=b.data.data()+(i-b.first)*stride;
+                float v=pcm(p,bytes)*gain;
+                if(channels>=2)v=.55f*v+.45f*pcm(p+bytes,bytes)*gain;
+                mono[i-played]=v;
+            }
+        }
+        meter.analyze(mono,rate);
+    }
     static constexpr DWORD stream=MF_SOURCE_READER_FIRST_AUDIO_STREAM;
     void flush() {
+        written=played=0;meter={};
         if (!out) return;
         waveOutReset(out);
         for(auto& b:blocks) {
@@ -81,7 +102,7 @@ struct Audio {
         WAVEFORMATEX* fmt=nullptr;
         UINT32 size=0;
         if(FAILED(MFCreateWaveFormatExFromMFMediaType(actual.Get(),&fmt,&size))) return false;
-                rate=fmt->nSamplesPerSec;
+        rate=fmt->nSamplesPerSec;
         bytes=fmt->wBitsPerSample/8;
         channels=fmt->nChannels;
         if(bytes<1 || bytes>4 || !channels || !rate || bytes*channels!=fmt->nBlockAlign){
@@ -122,7 +143,8 @@ struct Audio {
             if(h.dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(out,&h,sizeof h);
             h={};
             if(eof || !decode(b)) continue;
-            meter.sample(b.data,bytes,channels,rate);
+            b.first=written;b.gain=levels[prefs.volume];
+            written+=b.data.size()/(bytes*channels);
             attenuate(b.data,bytes,levels[prefs.volume]);
             h.lpData=b.data.data();
             h.dwBufferLength=DWORD(b.data.size());
@@ -134,8 +156,12 @@ struct Audio {
         }
         MMTIME t{};
         t.wType=TIME_SAMPLES;
-        if(!waveOutGetPosition(out,&t,sizeof t) && t.wType==TIME_SAMPLES && rate)
-            pos=base+int(1000ULL*t.u.sample/rate);
+        if(!waveOutGetPosition(out,&t,sizeof t) && rate){
+            if(t.wType==TIME_SAMPLES)played=t.u.sample;
+            else if(t.wType==TIME_BYTES)played=t.u.cb/(bytes*channels);
+            else if(t.wType==TIME_MS)played=uint64_t(t.u.ms)*rate/1000;
+            pos=base+int(1000ULL*played/rate);
+        }
         return eof && !pending;
     }
     void seek(int ms) {

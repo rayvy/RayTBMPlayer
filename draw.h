@@ -34,14 +34,12 @@ Theme systemTheme(){
     }
     return t;
 }
-int extra(){return prefs.spectrum?31:0;}
-int waveTop(){return height-std::min(height/2,px(13));}
+int extra(){return prefs.spectrum?168:0;}
 bool dragging=false;
-int dragMs=0,pointX=-1;
-int seekAt(int x){return MulDiv(std::clamp(x-px(33),0,px(169)),duration,px(169));}
-int hit(int x,int y){
-    if(x<px(208+extra()))return x>=px(31) && x<=px(205) && y>=waveTop() && duration>0?3:4;
-    return std::clamp((x-px(208+extra()))*3/px(108),0,2);
+int dragMs=0;
+int hit(int x,int){
+    if(x<px(208+extra()))return 5;
+    return std::clamp((x-px(208+extra()))*5/px(170),0,4);
 }
 Str clockText(int ms){
     int s=ms/1000;
@@ -56,7 +54,7 @@ int amplitude(int col,int span,int h){
     for(int j=from;j<to;j++)sum+=preview.wave[j];
     return std::max(1,int(std::round(h*sum/(255.*(to-from)))));
 }
-std::array<float,5> highlight{};
+std::array<float,6> highlight{};
 void draw(HWND w){
     if(!IsWindowVisible(w) || width<1 || height<1)return;
     HDC screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);
@@ -77,18 +75,28 @@ void draw(HWND w){
         SelectObject(dc,prev);DeleteObject(font);
     };
     if(preview.art.pixels.empty())label(L"\uEC4F",0,0,28,height,16,true);
-    Str caption=dragging?clockText(dragMs)+L"   /   "+clockText(duration):
-        hover==3?clockText(seekAt(pointX))+L"   /   "+clockText(duration):title;
-    label(caption.c_str(),33,0,202,duration?waveTop():height,13,false);
-    LPCWSTR icons[]={L"\uE892",state==2?L"\uE769":L"\uE768",L"\uE893"};
-    for(int i=0;i<3;i++)label(icons[i],208+extra()+36*i,0,244+extra()+36*i,height,i==1?16:13,true);
+    label(title.c_str(),34,0,202,height,13,false);
+    LPCWSTR icons[]={L"\uE8B1",L"\uE892",state==2?L"\uE769":L"\uE768",L"\uE893",prefs.repeat==1?L"\uE8ED":L"\uE8EE"};
+    for(int i=0;i<5;i++){
+        int start=208+extra()+34*i;
+        label(icons[i],start,0,start+34,height-((i==0||i==4)?px(2):0),i==2?16:14,true);
+    }
     GdiFlush();
     int side=std::min(px(26),height-2),radius=px(4);
     for(int y=0;y<height;y++)for(int x=0;x<width;x++){
         DWORD& pixel=pixels[y*width+x];
         int alpha=pixel&255;
-        int area=x<px(208+extra())?4:hit(x,y);
-        COLORREF c=x<px(28)?theme.accent:theme.ink;
+        int area=hit(x,y);
+        bool active=(area==0 && prefs.shuffle) || (area==4 && prefs.repeat);
+        int cx=px(225+extra()+34*area);
+        COLORREF c=x<px(28)||active?theme.accent:theme.ink;
+        if(active){
+            if(y>=height-px(4) && y<height-px(1) && abs(x-cx)<px(7))alpha=255;
+            else if(!alpha && abs(x-cx)<px(14) && y>=px(1) && y<height-px(1)){
+                int dx=std::max(0,abs(x-cx)-px(9)),dy=std::max(0,abs(y-height/2)-height/2+px(6));
+                if(dx*dx+dy*dy<=px(5)*px(5))alpha=36;
+            }
+        }
         int u=x-(px(28)-side)/2,v=y-(height-side)/2;
         if(u>=0 && u<side && v>=0 && v<side && !preview.art.pixels.empty()){
             int mx=std::max(0,radius-std::min(u,side-1-u)),my=std::max(0,radius-std::min(v,side-1-v));
@@ -98,29 +106,20 @@ void draw(HWND w){
             }
         }
         if(!alpha && highlight[area]>.01f){
-            int dx=area==4?std::max(0,abs(x-px(103))-px(95)):std::max(0,abs(x-px(226+extra()+36*area))-px(10));
+            int dx=area==5?std::max(0,abs(x-px(103))-px(95)):std::max(0,abs(x-cx)-px(10));
             int dy=std::max(0,abs(y-height/2)-(height/2-px(7)));
             if(dx*dx+dy*dy<=px(5)*px(5)){alpha=int(24*highlight[area]);c=theme.ink;}
         }
         pixel=rgba(c,std::max(1,alpha));
     }
-    if(duration){
-        int span=px(169),available=height-waveTop()-2,mid=waveTop()+available/2;
-        int fill=MulDiv(span,std::clamp(dragging?dragMs:pos,0,duration),duration);
-        for(int x=0;x<span;x++){
-            int h=amplitude(x,span,available);
-            int y0=mid-h/2,y1=y0+h;
-            bool mark=abs(x-fill)<px(1) || (hover==3 && x==pointX-px(33));
-            if(mark){y0=waveTop();y1=height-1;}
-            DWORD color=rgba(x<fill?theme.accent:theme.ink,mark?255:x<fill?245:138);
-            for(int y=y0;y<y1;y++)pixels[y*width+px(33)+x]=color;
-        }
-    }
     if(prefs.spectrum){
         for(int i=0;i<Meter::bands;i++){
-            int h=std::min(height,px(2)+int((height-px(8))*(state==2?audio.meter.values[i]:0)));
-            for(int x=px(210+4*i);x<px(212+4*i);x++)
-                for(int y=(height-h)/2;y<(height-h)/2+h;y++)pixels[y*width+x]=rgba(theme.accent,state==2?245:115);
+            float value=state==2?audio.meter.values[i]:0.f;
+            int h=std::clamp(px(2)+int((height-px(4))*value),1,height);
+            int bottom=height-px(1);
+            for(int x=px(210+4*i);x<std::min(width,px(213+4*i));x++)
+                for(int y=bottom-h;y<bottom;y++)
+                    if(y>=0)pixels[y*width+x]=rgba(theme.accent,state==2?int(125+130*value):80);
         }
     }
     RECT r;GetWindowRect(w,&r);
@@ -141,7 +140,7 @@ void refresh(HWND w){
         if(IsWindowVisible(w))ShowWindow(w,SW_HIDE);
         return;
     }
-    width=px(316+extra());height=std::min(px(44),int(r.bottom-r.top)-px(2));
+    width=px(378+extra());height=std::min(px(44),int(r.bottom-r.top)-px(2));
     int left=r.left+px(8),top=r.top+(r.bottom-r.top-height)/2;
     RECT prev;GetWindowRect(w,&prev);
     constexpr UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
