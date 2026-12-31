@@ -2,7 +2,7 @@
 
 A compact Windows 11 taskbar music player for your local Music folder. The Windhawk mod hosts playback controls, a spectrum visualizer, five playlists and a quick tag editor. Press Win+M to search across all tracks, or right-click a song to edit its tags and cover.
 
-> Мне ваще похуй что он странный, я эту хуйню делал для себя, по этому он такой
+> Мне ваще похуй что он странный, я эту хуйню делал для себя, по этому он такой. И да, навайбкодил
 >
 > I don’t give a fuck that it’s weird. I made this shit for myself, so that’s why it’s like this.
 
