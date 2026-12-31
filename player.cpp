@@ -25,7 +25,6 @@ HWND widget,panel,search,listbox;
 HFONT font;
 HBRUSH bg;
 constexpr LPCWSTR tabs[]{L"ALL",L"Electronic",L"Chill",L"Agressive",L"Pop",L"Favorites"};
-constexpr LPCWSTR symbols[]{L"\uE8F1",L"\uE9E9",L"\uE708",L"\uE7C1",L"\uEC4F",L"\uEB51"};
 constexpr int panelWidth=508;
 int listHeight=456;
 int panelHeight(){return 284+listHeight;}
@@ -133,6 +132,11 @@ void switchTab(int index){
 void updatePump(){
     if(audio.out && !audio.paused)SetTimer(widget,1,16,nullptr);
     else KillTimer(widget,1);
+    state=audio.out && !audio.paused?2:0;
+    pos=audio.pos;duration=audio.duration;
+    title=current.empty()?name:displayName(current);
+    draw(widget);
+    if(panel && IsWindowVisible(panel)){RECT r{0,0,px(panelWidth),px(88)};InvalidateRect(panel,&r,FALSE);}
 }
 void play(fs::path file){
     current=file;
@@ -215,6 +219,7 @@ void toggleTrack(const fs::path& file,int tab){
     }else InvalidateRect(listbox,nullptr,FALSE);
 }
 #include "panel.h"
+#include "quick.h"
 void initMedia(HWND);
 void updateMedia(const std::wstring&,int);
 void stopMedia();
@@ -232,14 +237,19 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     case WM_THEMECHANGED:case WM_SETTINGCHANGE:case WM_DWMCOLORIZATIONCOLORCHANGED:
         syncTheme();return 0;
     case WM_MOUSEMOVE:{
-        TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,w,0};TrackMouseEvent(&t);
+        if(Surface::target(w)==w){TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,w,0};TrackMouseEvent(&t);}
         int next=hit(x,y);
         if(hover!=next){hover=next;SetTimer(w,3,16,nullptr);}
         return 0;
     }
     case WM_MOUSELEAVE:hover=-1;SetTimer(w,3,16,nullptr);return 0;
     case WM_RBUTTONUP:showPanel();return 0;
+    case WM_LBUTTONDOWN:
+        if(Surface::target(w)==w)SetCapture(w);
+        return 0;
     case WM_LBUTTONUP:{
+        if(GetCapture()==w)ReleaseCapture();
+        if(x<0 || x>=width || y<0 || y>=height)return 0;
         int a=hit(x,y);
         if(a==5)showPanel();
         else if(a==0 || a==4)mode(a);
@@ -250,7 +260,10 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         if(wp<4)control(int(wp));
         else if((wp==4 && (!audio.out || audio.paused)) || (wp==5 && audio.out && !audio.paused))control(1);
         return 0;
-    case WM_HOTKEY:control(int(wp));return 0;
+    case QuickKey::open:Quick::show();return 0;
+    case WM_HOTKEY:
+        if(wp==QuickKey::binding)Quick::show();else control(int(wp));
+        return 0;
     case WM_APPCOMMAND:
         switch(GET_APPCOMMAND_LPARAM(lp)){
         case APPCOMMAND_MEDIA_PLAY_PAUSE:control(1);return TRUE;
@@ -287,6 +300,9 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             state=audio.out && !audio.paused?2:0;
             pos=audio.pos;duration=audio.duration;
             title=current.empty()?name:displayName(current);
+            if(changed && Quick::popup && IsWindowVisible(Quick::popup)){
+                Quick::build();Quick::reload();
+            }
             if(panel && IsWindowVisible(panel)){
                 auto top=rect(0,0,panelWidth,88);InvalidateRect(panel,&top,FALSE);
                 if(changed && prefs.metadata){
@@ -321,13 +337,15 @@ int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
     widget=CreateWindowEx(WS_EX_LAYERED|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,name,name,WS_POPUP,
         0,0,0,0,nullptr,nullptr,h,nullptr);
     if(!widget)return 5;
+    Surface::start(widget,FindWindow(L"Shell_TrayWnd",nullptr));
     settings=store.parent_path()/L"settings.ini";prefs.load(settings);analysis.start(root,store.parent_path());
     syncTheme();load();scan();
-    initMedia(widget);bindKeys();
+    initMedia(widget);bindKeys();QuickKey::start(widget);
     SetProp(widget,L"MusicCount",(HANDLE)(UINT_PTR)library.size());
     SetTimer(widget,2,250,nullptr);
     MSG msg{};
     while(GetMessage(&msg,nullptr,0,0)>0){
+        if(Quick::key(msg))continue;
         if(msg.message==WM_KEYDOWN && IsWindowVisible(panel)){
             if(msg.wParam==VK_ESCAPE){ShowWindow(panel,SW_HIDE);continue;}
             if(msg.wParam==VK_RETURN){selected();continue;}
@@ -335,7 +353,7 @@ int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
         TranslateMessage(&msg);DispatchMessage(&msg);
     }
     audio.close();
-    analysis.stop();stopMedia();DestroyWindow(widget);
+    QuickKey::stop();Quick::close();analysis.stop();stopMedia();Surface::stop();DestroyWindow(widget);
     for(auto f:{font,normal,bold,smallFont,icons})DeleteObject(f);DeleteObject(bg);
     MFShutdown();CoUninitialize();CloseHandle(mutex);
     return 0;

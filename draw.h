@@ -55,7 +55,9 @@ int amplitude(int col,int span,int h){
     return std::max(1,int(std::round(h*sum/(255.*(to-from)))));
 }
 std::array<float,6> highlight{};
+#include "surface.h"
 void draw(HWND w){
+    w=Surface::target(w);
     if(!IsWindowVisible(w) || width<1 || height<1)return;
     HDC screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);
     BITMAPINFO bi{};
@@ -125,7 +127,11 @@ void draw(HWND w){
     RECT r;GetWindowRect(w,&r);
     POINT at{r.left,r.top},zero{};SIZE sz{width,height};
     BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
-    UpdateLayeredWindow(w,screen,&at,&sz,dc,&zero,0,&blend,ULW_ALPHA);
+    bool embedded=w==Surface::child.load();
+    if(!UpdateLayeredWindow(w,screen,embedded?nullptr:&at,&sz,dc,&zero,0,&blend,ULW_ALPHA) && embedded){
+        Surface::fault=true;
+        PostMessage(w,Surface::place,0,0);
+    }
     SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);
 }
 void refresh(HWND w){
@@ -142,6 +148,11 @@ void refresh(HWND w){
     }
     width=px(378+extra());height=std::min(px(44),int(r.bottom-r.top)-px(2));
     int left=r.left+px(8),top=r.top+(r.bottom-r.top-height)/2;
+    HWND target=Surface::target(w);
+    if(Surface::position(target,bar,left-r.left,top-r.top,width,height)){
+        draw(w);
+        return;
+    }
     RECT prev;GetWindowRect(w,&prev);
     constexpr UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
     // Follow Explorer's z-order. A fullscreen app may be above both windows.

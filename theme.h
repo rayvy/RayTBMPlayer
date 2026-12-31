@@ -1,3 +1,4 @@
+#include "badges.h"
 void syncTheme(){
     Theme next=systemTheme();
     if(next==theme && bg)return;
@@ -84,9 +85,10 @@ void paintItem(DRAWITEMSTRUCT& d){
         if(d.itemID>=rows.size())return;
         auto& p=rows[d.itemID];
         bool playing=p==current;
+        auto rowBg=selected?mix(theme.ink,theme.surface,10):playing?theme.control:theme.surface;
         if(selected || playing){
             RECT item=r;item.bottom-=px(1);
-            box(dc,item,selected?mix(theme.ink,theme.surface,10):theme.control);
+            box(dc,item,rowBg);
             if(playing)box(dc,{r.left,r.top+px(8),r.left+px(3),r.bottom-px(8)},theme.accent,2);
         }
         auto tags=analysis.get(p);
@@ -104,20 +106,22 @@ void paintItem(DRAWITEMSTRUCT& d){
             bool on=lists[tabs[j+1]].contains(key);
             LONG left=r.right-px(151)+px(30*j);
             RECT icon{left+px(2),r.top+px(6),left+px(28),r.bottom-px(6)};
-            if(on)box(dc,icon,mix(theme.accent,theme.surface,20),6);
-            text(dc,j==4 && on?L"\uEB52":symbols[j+1],icons,on?theme.accent:theme.subtle,icon,DT_CENTER);
+            auto tile=on?mix(badges::color(j+1),rowBg,14):rowBg;
+            if(on)box(dc,icon,tile,6);
+            badges::paint(dc,icon,j+1,on,tile);
         }
         return;
     }
     if(id>=30 && id<36){
         int j=id-30;
         bool activeTab=j==tabIndex();
-        auto color=activeTab?theme.accent:theme.subtle;
+        auto color=j?badges::color(j):theme.accent;
         RECT icon=r;icon.right=icon.left+px(22);
         RECT label=r;label.left+=px(23);
-        text(dc,symbols[j],icons,color,icon,DT_CENTER);
-        text(dc,tabs[j],font,activeTab?theme.ink:color,label);
-        if(activeTab)box(dc,{r.left+px(3),r.bottom-px(3),r.right-px(7),r.bottom},theme.accent,2);
+        if(j)badges::paint(dc,icon,j,activeTab,theme.surface);
+        else text(dc,L"\uE8F1",icons,color,icon,DT_CENTER);
+        text(dc,tabs[j],font,activeTab?theme.ink:theme.subtle,label);
+        if(activeTab)box(dc,{r.left+px(3),r.bottom-px(3),r.right-px(7),r.bottom},color,2);
         return;
     }
     bool preset=id>=20 && id<26;

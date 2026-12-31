@@ -121,7 +121,7 @@ LRESULT CALLBACK fly(HWND w,UINT m,WPARAM wp,LPARAM lp){
     return DefWindowProc(w,m,wp,lp);
 }
 void showPanel(){
-    RECT r;GetWindowRect(widget,&r);
+    RECT r;GetWindowRect(Surface::target(widget),&r);
     if(!panel){
         WNDCLASS wc{};
         wc.hInstance=GetModuleHandle(nullptr);wc.lpfnWndProc=fly;

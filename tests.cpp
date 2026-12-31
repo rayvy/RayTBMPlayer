@@ -2,7 +2,9 @@
 #include "player.cpp"
 #include <cassert>
 #include <cstdio>
+#include "regression.h"
 int wmain(int argc,wchar_t** argv){
+    if(argc==2 && Str(argv[1])==L"--status")return runningStatus();
     assert(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)));
     assert(SUCCEEDED(MFStartup(MF_VERSION)));
     assert(!supported(L"x.m3u") && supported(L"x.FLAC"));
@@ -92,6 +94,7 @@ int wmain(int argc,wchar_t** argv){
         fs::remove(tmp/L"tags.bin");fs::remove(tmp);
         puts("Tag cache and invalidation passed");
     }
+    testQuick();testBadges();testSurface();
     int failures=0;
     for(int i=1;i<argc;i++){
         Audio a;
