@@ -10,9 +10,12 @@ Str title=name,artist;
 int state=0,pos=0,duration=0,width=316,height=32,hover=-1;
 double scale=1;
 int px(int x){return int(x*scale+.5);}
-#include "draw.h"
 
+
+#include "analysis.h"
 Audio audio;
+#include "draw.h"
+fs::path settings;
 fs::path root,store,current;
 std::vector<fs::path> library,queue,rows;
 std::map<Str,std::set<Str>> lists;
@@ -55,7 +58,7 @@ void load(){
     }
 }
 void scan(){
-    library.clear();
+    library.clear();dates.clear();
     std::error_code ec;
     if(root.empty() || GetFileAttributes(root.c_str())&FILE_ATTRIBUTE_REPARSE_POINT)return;
     fs::recursive_directory_iterator it(root,fs::directory_options::skip_permission_denied,ec),end;
@@ -65,43 +68,75 @@ void scan(){
         else if(localTrack(root,p))library.push_back(p);
         it.increment(ec);
     }
-    std::sort(library.begin(),library.end());
+    for(auto& f:library)dates[f]=timestamp(f);
+    sortByDate(library);
+    analysis.index(library);
+    SetProp(widget,L"MusicCount",(HANDLE)(UINT_PTR)library.size());
+}
+Str displayName(const fs::path& p){
+    if(prefs.metadata){
+        auto t=analysis.get(p);
+        if(!t.title.empty())return t.artist.empty()?t.title:t.artist+L" – "+t.title;
+    }
+    return p.stem().wstring();
 }
 void refill(){
     Str filter=textOf(search);
+    auto oldIndex=int(SendMessage(listbox,LB_GETCURSEL,0,0));
+    fs::path marked=oldIndex>=0 && oldIndex<int(rows.size())?rows[oldIndex]:current;
     rows.clear();
     SendMessage(listbox,WM_SETREDRAW,FALSE,0);
     SendMessage(listbox,LB_RESETCONTENT,0,0);
     for(auto& p:library){
         if(!active.empty() && !lists[active].contains(p.lexically_relative(root).native()))continue;
-        auto s=p.stem().wstring();
+        auto s=displayName(p);
         if(!filter.empty() && FindStringOrdinal(FIND_FROMSTART,s.c_str(),-1,filter.c_str(),-1,TRUE)<0)continue;
         SendMessage(listbox,LB_ADDSTRING,0,(LPARAM)s.c_str());
-        if(p==current) SendMessage(listbox,LB_SETCURSEL,rows.size(),0);
+        if(p==marked) SendMessage(listbox,LB_SETCURSEL,rows.size(),0);
         rows.push_back(p);
     }
+    if(!rows.empty() && SendMessage(listbox,LB_GETCURSEL,0,0)==LB_ERR)SendMessage(listbox,LB_SETCURSEL,0,0);
     SendMessage(listbox,WM_SETREDRAW,TRUE,0);
     InvalidateRect(listbox,nullptr,TRUE);
 }
 void choices(){
-    SendMessage(combo,CB_RESETCONTENT,0,0);
-    SendMessage(combo,CB_ADDSTRING,0,(LPARAM)all);
-    int index=0;
-    for(auto& [k,v]:lists){
-        int i=int(SendMessage(combo,CB_ADDSTRING,0,(LPARAM)k.c_str()));
-        if(k==active)index=i;
-    }
-    SendMessage(combo,CB_SETCURSEL,index,0);
+    SetWindowText(combo,active.empty()?all:active.c_str());
     refill();
+}
+void pickList(){
+    HMENU menu=CreatePopupMenu();
+    AppendMenu(menu,MF_STRING|(active.empty()?MF_CHECKED:0),1,all);
+    unsigned id=1;
+    for(auto& [k,v]:lists)AppendMenu(menu,MF_STRING|(active==k?MF_CHECKED:0),++id,k.c_str());
+    RECT rect;GetWindowRect(combo,&rect);
+    int pick=TrackPopupMenu(menu,TPM_RETURNCMD,rect.left,rect.bottom,0,panel,nullptr);
+    DestroyMenu(menu);
+    if(!pick)return;
+    active=pick==1?L"":std::next(lists.begin(),pick-2)->first;
+    SetWindowText(search,L"");choices();
+}
+void updatePump(){
+    if(audio.out && !audio.paused)SetTimer(widget,1,16,nullptr);
+    else KillTimer(widget,1);
 }
 void play(fs::path file){
     current=file;
+    if(panel){
+        auto i=std::find(rows.begin(),rows.end(),current);
+        if(i!=rows.end())SendMessage(listbox,LB_SETCURSEL,i-rows.begin(),0);
+        InvalidateRect(listbox,nullptr,FALSE);
+    }
+    preview={};
+    analysis.select(file);
+    dragging=false;
+    if(GetCapture()==widget)ReleaseCapture();
     error.clear();
     audio.close();
     if(!localTrack(root,file) || !audio.open(file)){
         audio.close();
         error=L"Не удалось открыть трек";
     }
+    updatePump();
 }
 void advance(int step){
     if(queue.empty())queue=library;
@@ -118,6 +153,7 @@ void control(int id){
         else advance(1);
     } else if(id==3)audio.close();
     else advance(id==0?-1:1);
+    updatePump();
 }
 void selected(){
     int i=int(SendMessage(listbox,LB_GETCURSEL,0,0));
@@ -146,75 +182,10 @@ void addMenu(){
     if(!playingList.empty() && playingList==target.first){
         queue.clear();
         for(auto& p:library)if(items.contains(p.lexically_relative(root).native()))queue.push_back(p);
-        if(queue.empty()){audio.close();current.clear();playingList.clear();}
+        if(queue.empty()){audio.close();updatePump();current.clear();playingList.clear();analysis.select({});preview={};}
     }
 }
-#include "theme.h"
-LRESULT CALLBACK fly(HWND w,UINT m,WPARAM wp,LPARAM lp){
-    if(m==WM_ERASEBKGND){RECT r;GetClientRect(w,&r);FillRect((HDC)wp,&r,bg);return 1;}
-    if(m==WM_DRAWITEM){paintItem(*(DRAWITEMSTRUCT*)lp);return TRUE;}
-    if(m==WM_MEASUREITEM){((MEASUREITEMSTRUCT*)lp)->itemHeight=px(24);return TRUE;}
-    if(m==WM_ACTIVATE && LOWORD(wp)==WA_INACTIVE){ShowWindow(w,SW_HIDE);return 0;}
-    if(m==WM_CLOSE){ShowWindow(w,SW_HIDE);return 0;}
-    if(m==WM_CTLCOLORLISTBOX || m==WM_CTLCOLOREDIT){
-        SetTextColor((HDC)wp,theme.ink);
-        SetBkColor((HDC)wp,theme.surface);
-        return (LRESULT)bg;
-    }
-    if(m==WM_COMMAND){
-        switch(LOWORD(wp)){
-        case 10:if(HIWORD(wp)==EN_CHANGE && listbox)refill();break;
-        case 11:if(HIWORD(wp)==CBN_SELCHANGE){
-            active=textOf(combo); if(active==all)active.clear();
-            SetWindowText(search,L"");refill();
-        }break;
-        case 12:if(HIWORD(wp)==LBN_DBLCLK)selected();break;
-        case 13:{
-            Str key=textOf(search);
-            if(key.empty() || key==all){SetFocus(search);break;}
-            lists[key];active=key;save();SetWindowText(search,L"");choices();
-        }break;
-        case 14:addMenu();break;
-        case 15:scan();refill();break;
-        case 16:selected();break;
-        }
-        return 0;
-    }
-    return DefWindowProc(w,m,wp,lp);
-}
-void showPanel(){
-    RECT r;GetWindowRect(widget,&r);
-    if(!panel){
-        WNDCLASS wc{};
-        wc.hInstance=GetModuleHandle(nullptr);wc.lpfnWndProc=fly;
-        wc.lpszClassName=L"RayTBMPanel";
-        wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
-        wc.hbrBackground=nullptr;
-        RegisterClass(&wc);
-        panel=CreateWindowEx(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,L"",WS_POPUP,
-            0,0,px(366),px(338),widget,nullptr,wc.hInstance,nullptr);
-        font=CreateFont(-px(14),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,5,0,L"Segoe UI");
-        auto make=[&](LPCWSTR c,LPCWSTR t,int id,DWORD style,int x,int y,int dx,int dy){
-            HWND h=CreateWindow(c,t,WS_VISIBLE|WS_CHILD|style|(id>=13?BS_OWNERDRAW:0),px(x),px(y),px(dx),px(dy),
-                panel,(HMENU)(INT_PTR)id,wc.hInstance,nullptr);
-            SendMessage(h,WM_SETFONT,(WPARAM)font,TRUE);
-            return h;
-        };
-        combo=make(L"COMBOBOX",L"",11,CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL,10,10,244,200);
-        make(L"BUTTON",L"Обновить",15,0,260,10,96,25);
-        search=make(L"EDIT",L"",10,ES_AUTOHSCROLL|WS_BORDER,10,43,244,26);
-        SendMessage(search,EM_SETLIMITTEXT,80,0);
-        SendMessage(search,0x1501,TRUE,(LPARAM)L"Поиск или имя плейлиста");
-        make(L"BUTTON",L"+ Плейлист",13,0,260,43,96,26);
-        listbox=make(L"LISTBOX",L"",12,LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS|WS_VSCROLL|LBS_NOINTEGRALHEIGHT,10,78,346,212);
-        make(L"BUTTON",L"Играть",16,0,10,299,120,29);
-        make(L"BUTTON",L"Добавить / убрать из списка",14,0,136,299,220,29);
-    }
-    if(bg){DeleteObject(bg);bg=nullptr;}syncTheme();choices();
-    SetWindowPos(panel,HWND_TOPMOST,r.left,r.top-px(345),0,0,SWP_NOSIZE|SWP_SHOWWINDOW);
-    SetForegroundWindow(panel);
-    SetFocus(search);
-}
+#include "panel.h"
 void initMedia(HWND);
 void updateMedia(const std::wstring&,int);
 void stopMedia();
@@ -232,16 +203,25 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     case WM_THEMECHANGED:case WM_SETTINGCHANGE:case WM_DWMCOLORIZATIONCOLORCHANGED:
         syncTheme();return 0;
     case WM_MOUSEMOVE:{
+        if(dragging && GetCapture()==w){scrub(w,x,false);return 0;}
         TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,w,0};TrackMouseEvent(&t);
-        hover=hit(x,y);InvalidateRect(w,nullptr,FALSE);return 0;
+        pointX=x;
+        int next=hit(x,y);
+        if(hover!=next){hover=next;SetTimer(w,3,16,nullptr);}
+        if(hover==3)draw(w);
+        return 0;
     }
-    case WM_MOUSELEAVE:hover=-1;InvalidateRect(w,nullptr,FALSE);return 0;
+    case WM_MOUSELEAVE:hover=-1;SetTimer(w,3,16,nullptr);return 0;
     case WM_RBUTTONUP:showPanel();return 0;
+    case WM_LBUTTONDOWN:
+        if(hit(x,y)==3 && duration){SetCapture(w);dragging=true;scrub(w,x,false);}
+        return 0;
+    case WM_CAPTURECHANGED:dragging=false;return 0;
     case WM_LBUTTONUP:{
+        if(dragging){scrub(w,x,true);return 0;}
         int a=hit(x,y);
-        if(a==3 && audio.duration)audio.seek(MulDiv(std::clamp(x-px(33),0,px(169)),audio.duration,px(169)));
-        else if(x<px(208))showPanel();
-        else control(a);
+        if(a==4)showPanel();
+        else if(a<3)control(a);
         return 0;
     }
     case WM_APP+2:
@@ -257,19 +237,43 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         case APPCOMMAND_MEDIA_STOP:control(3);return TRUE;
         }break;
     case WM_TIMER:
-        if(wp==1){
+        if(wp==3){
+            bool more=false;
+            for(int i=0;i<5;i++){
+                float dest=i==hover?1.f:0.f;
+                float& value=highlight[i];
+                value+=(dest-value)*.38f;
+                if(std::abs(value-dest)<.04f)value=dest;else more=true;
+            }
+            if(!more)KillTimer(w,3);
+            draw(w);
+        }else if(wp==1){
             if(audio.tick()){
-                if(audio.failed){audio.close();error=L"Ошибка декодирования";}
+                if(audio.failed){audio.close();updatePump();error=L"Ошибка декодирования";}
                 else advance(1);
             }
+            static ULONGLONG nextFrame=0;
+            if(prefs.spectrum && audio.out && !audio.paused && GetTickCount64()>=nextFrame){
+                nextFrame=GetTickCount64()+50;draw(w);
+            }
         }else{
+            bool changed=analysis.dirty.exchange(false);
+            if(analysis.artDirty.exchange(false)){
+                std::lock_guard guard(analysis.lock);
+                preview=analysis.result;
+            }
             state=audio.out && !audio.paused?2:0;
             pos=audio.pos;duration=audio.duration;
-            title=current.empty()?name:current.stem().wstring();
-            artist=!error.empty()?error:current.empty()?L"Music  ·  "+std::to_wstring(library.size()):
-               (playingList.empty()?L"Music":playingList)+L"  ·  "+std::to_wstring(pos/60000)+
-               (pos/1000%60<10?L":0":L":")+std::to_wstring(pos/1000%60);
-            static int ticks=0;if(ticks++%4==0){syncTheme();bindKeys();}updateMedia(title,audio.out?(audio.paused?1:2):0);refresh(w);
+            title=current.empty()?name:displayName(current);
+            if(panel && IsWindowVisible(panel)){
+                auto top=rect(0,0,428,88);InvalidateRect(panel,&top,FALSE);
+                if(changed && prefs.metadata){
+                    if(textOf(search).empty() || creating)InvalidateRect(listbox,nullptr,FALSE);
+                    else refill();
+                }
+            }
+            static int ticks=0;if(ticks++%4==0){syncTheme();bindKeys();}
+            updateMedia(title,audio.out?(audio.paused?1:2):0);refresh(w);
         }
         return 0;
     }
@@ -295,24 +299,23 @@ int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
     widget=CreateWindowEx(WS_EX_LAYERED|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,name,name,WS_POPUP,
         0,0,0,0,nullptr,nullptr,h,nullptr);
     if(!widget)return 5;
+    settings=store.parent_path()/L"settings.ini";prefs.load(settings);analysis.start(root,store.parent_path());
     syncTheme();load();scan();
     initMedia(widget);bindKeys();
     SetProp(widget,L"MusicCount",(HANDLE)(UINT_PTR)library.size());
-    SetTimer(widget,1,16,nullptr);SetTimer(widget,2,250,nullptr);
+    SetTimer(widget,2,250,nullptr);
     MSG msg{};
     while(GetMessage(&msg,nullptr,0,0)>0){
         if(msg.message==WM_KEYDOWN && IsWindowVisible(panel)){
             if(msg.wParam==VK_ESCAPE){ShowWindow(panel,SW_HIDE);continue;}
-            if(msg.wParam==VK_RETURN){selected();continue;}
+            if(msg.wParam==VK_RETURN){if(creating)newList();else selected();continue;}
         }
         TranslateMessage(&msg);DispatchMessage(&msg);
     }
     audio.close();
-    stopMedia();DestroyWindow(widget);
-    DeleteObject(font);DeleteObject(bg);
+    analysis.stop();stopMedia();DestroyWindow(widget);
+    for(auto f:{font,normal,bold,smallFont,icons})DeleteObject(f);DeleteObject(bg);
     MFShutdown();CoUninitialize();CloseHandle(mutex);
     return 0;
 }
 #endif
-
-

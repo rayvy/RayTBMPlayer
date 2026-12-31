@@ -33,7 +33,10 @@ inline bool localTrack(const fs::path& root,const fs::path& path) {
     }
     return !(GetFileAttributesW(cur.c_str()) & FILE_ATTRIBUTE_DIRECTORY);
 }
+#include "dsp.h"
 struct Audio {
+    Meter meter;
+    int bytes=2,channels=2;
     ComPtr<IMFSourceReader> reader;
     HWAVEOUT out=nullptr;
     struct Block { WAVEHDR hdr{}; std::vector<char> data; };
@@ -56,7 +59,7 @@ struct Audio {
         if(out) waveOutClose(out);
         out=nullptr;
         reader.Reset();
-        paused=eof=failed=false;
+        paused=eof=failed=false;meter={};
         pos=base=duration=0;
     }
     ~Audio(){close();}
@@ -78,7 +81,13 @@ struct Audio {
         WAVEFORMATEX* fmt=nullptr;
         UINT32 size=0;
         if(FAILED(MFCreateWaveFormatExFromMFMediaType(actual.Get(),&fmt,&size))) return false;
-        rate=fmt->nSamplesPerSec;
+                rate=fmt->nSamplesPerSec;
+        bytes=fmt->wBitsPerSample/8;
+        channels=fmt->nChannels;
+        if(bytes<1 || bytes>4 || !channels || !rate || bytes*channels!=fmt->nBlockAlign){
+            CoTaskMemFree(fmt);
+            return false;
+        }
         bool ok=decodeOnly || waveOutOpen(&out,WAVE_MAPPER,fmt,0,0,CALLBACK_NULL)==MMSYSERR_NOERROR;
         CoTaskMemFree(fmt);
         return ok;
@@ -113,6 +122,8 @@ struct Audio {
             if(h.dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(out,&h,sizeof h);
             h={};
             if(eof || !decode(b)) continue;
+            meter.sample(b.data,bytes,channels,rate);
+            attenuate(b.data,bytes,levels[prefs.volume]);
             h.lpData=b.data.data();
             h.dwBufferLength=DWORD(b.data.size());
             if(waveOutPrepareHeader(out,&h,sizeof h) || waveOutWrite(out,&h,sizeof h)) {
@@ -142,4 +153,3 @@ struct Audio {
         if(out && !(paused?waveOutRestart(out):waveOutPause(out))) paused=!paused;
     }
 };
-
