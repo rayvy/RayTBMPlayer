@@ -1,4 +1,4 @@
-# RayTBMPlayer 0.2.0
+# RayTBMPlayer 0.2.1
 
 Rayvich’s Taskbar Music Player для Windows 11 x64. Локальный мод Windhawk
 запускает отдельный процесс виджета при загрузке в Explorer и закрывает его

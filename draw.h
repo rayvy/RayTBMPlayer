@@ -89,19 +89,33 @@ void draw(HWND w){
     SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);
 }
 void refresh(HWND w){
-    HWND bar=FindWindow(L"Shell_TrayWnd",nullptr),front=GetForegroundWindow();
-    RECT r{},f{};
-    bool full=front && front!=bar && front!=GetShellWindow() && GetWindowRect(front,&f)
-        && f.left<=0 && f.top<=0 && f.right>=GetSystemMetrics(SM_CXSCREEN) && f.bottom>=GetSystemMetrics(SM_CYSCREEN);
-    if(!bar || !GetWindowRect(bar,&r) || full || r.top>=GetSystemMetrics(SM_CYSCREEN)-2 ||
-        r.right-r.left<px(860) || r.bottom-r.top<px(30)){
-        ShowWindow(w,SW_HIDE);return;
+    HWND bar=FindWindow(L"Shell_TrayWnd",nullptr);
+    RECT r{};
+    if(!bar || !IsWindowVisible(bar) || !GetWindowRect(bar,&r)){
+        if(IsWindowVisible(w))ShowWindow(w,SW_HIDE);
+        return;
     }
     scale=GetDpiForWindow(bar)/96.;
+    if(r.right-r.left<px(320) || r.bottom-r.top<px(16) || r.top>=GetSystemMetrics(SM_CYSCREEN)-2){
+        if(IsWindowVisible(w))ShowWindow(w,SW_HIDE);
+        return;
+    }
     width=px(316);height=std::min(px(44),int(r.bottom-r.top)-px(2));
     int left=r.left+px(8),top=r.top+(r.bottom-r.top-height)/2;
     RECT prev;GetWindowRect(w,&prev);
-    if(!IsWindowVisible(w)||prev.left!=left||prev.top!=top||prev.right-left!=width||prev.bottom-top!=height)
-        SetWindowPos(w,HWND_TOPMOST,left,top,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    constexpr UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+    // Follow Explorer's z-order. A fullscreen app may be above both windows.
+    auto topmost=[](HWND h){return (GetWindowLongPtr(h,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;};
+    bool pinned=topmost(bar);
+    if(topmost(w)!=pinned)
+        SetWindowPos(w,pinned?HWND_TOPMOST:HWND_NOTOPMOST,0,0,0,0,flags|SWP_NOMOVE|SWP_NOSIZE);
+    HWND above=GetWindow(bar,GW_HWNDPREV);
+    if(!IsWindowVisible(w)||above!=w||prev.left!=left||prev.top!=top||
+        prev.right-left!=width||prev.bottom-top!=height){
+        HWND after=above;
+        if(!above || topmost(above)!=pinned)after=pinned?HWND_TOPMOST:HWND_TOP;
+        UINT order=above==w?SWP_NOZORDER:0;
+        SetWindowPos(w,after,left,top,width,height,flags|SWP_SHOWWINDOW|order);
+    }
     draw(w);
 }
